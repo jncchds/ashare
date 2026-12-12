@@ -33,7 +33,7 @@
             </intent-filter>
         </activity>
 
-        <!-- Second "Open with" entry: copy the file into Downloads. -->
+        <!-- "Download" in both "Open with" and the share sheet: copy the files into Downloads. -->
         <activity
             android:name=".SaveActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
@@ -48,6 +48,13 @@
                 <data
                     android:mimeType="*/*"
                     android:scheme="content" />
+            </intent-filter>
+
+            <intent-filter android:label="@string/download_label">
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
     </application>

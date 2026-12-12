@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
@@ -23,28 +24,29 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
- * Invisible activity that copies an opened file into the public Downloads folder.
+ * Invisible activity that copies opened or shared files into the public Downloads folder.
  *
- * It stays alive until the copy is done: the read grant for the source URI belongs to this
+ * It stays alive until the copy is done: the read grant for the source URIs belongs to this
  * activity. Android 10+ writes through MediaStore and needs no permission; Android 8–9 writes
- * the file directly and asks for storage permission first.
+ * the files directly and asks for storage permission first.
  */
 public class SaveActivity extends Activity {
 
     private static final int REQUEST_STORAGE = 1;
 
-    private Uri source;
-    private String type;
+    private List<Uri> sources;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        source = getIntent().getData();
-        type = getIntent().getType();
-        if (source == null) {
-            fail();
+        sources = sources(getIntent());
+        if (sources.isEmpty()) {
+            // Sharing plain text or a link also offers this entry, but there is no file in it.
+            finishWith(getString(R.string.nothing_to_save));
             return;
         }
 
@@ -67,36 +69,74 @@ public class SaveActivity extends Activity {
         }
     }
 
+    /** The files to save: the opened one, or whatever the share intent carries. */
+    @SuppressWarnings("deprecation") // The typed getters need Android 13.
+    private static List<Uri> sources(Intent intent) {
+        List<Object> found = new ArrayList<>();
+        if (Intent.ACTION_SEND.equals(intent.getAction())) {
+            found.add(intent.getParcelableExtra(Intent.EXTRA_STREAM));
+        } else if (Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction())) {
+            List<?> streams = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+            if (streams != null) {
+                found.addAll(streams);
+            }
+        } else {
+            found.add(intent.getData());
+        }
+        List<Uri> uris = new ArrayList<>();
+        for (Object item : found) {
+            if (item instanceof Uri
+                    && ContentResolver.SCHEME_CONTENT.equals(((Uri) item).getScheme())) {
+                uris.add((Uri) item);
+            }
+        }
+        return uris;
+    }
+
     private void save() {
         Context app = getApplicationContext();
         Toast.makeText(app, R.string.saving, Toast.LENGTH_SHORT).show();
         Handler main = new Handler(Looper.getMainLooper());
         new Thread(() -> {
-            String saved;
-            try {
-                saved = copy(app.getContentResolver());
-            } catch (IOException | RuntimeException e) {
-                saved = null;
-            }
-            String name = saved;
-            main.post(() -> {
-                if (name != null) {
-                    Toast.makeText(app, app.getString(R.string.saved, name), Toast.LENGTH_LONG)
-                            .show();
-                    finish();
-                } else {
-                    fail();
+            List<String> saved = new ArrayList<>();
+            for (Uri source : sources) {
+                try {
+                    saved.add(copy(app.getContentResolver(), source));
+                } catch (IOException | RuntimeException e) {
+                    // Keep going: the other files may still be readable.
                 }
-            });
+            }
+            String message = resultMessage(app, saved, sources.size());
+            main.post(() -> finishWith(message));
         }).start();
     }
 
-    /** Copies the source into Downloads and returns the file name it was saved under. */
-    private String copy(ContentResolver resolver) throws IOException {
-        if (type == null) {
+    private static String resultMessage(Context context, List<String> saved, int total) {
+        if (saved.isEmpty()) {
+            return context.getString(R.string.save_failed);
+        }
+        if (saved.size() < total) {
+            return context.getString(R.string.saved_partly, saved.size(), total);
+        }
+        return total == 1
+                ? context.getString(R.string.saved, saved.get(0))
+                : context.getString(R.string.saved_count, total);
+    }
+
+    /** MIME type of one file, or null if unknown. */
+    private String typeOf(ContentResolver resolver, Uri source) {
+        String type = getIntent().getType();
+        // A share of several files has one type for all of them, often a wildcard like image/*.
+        if (type == null || type.contains("*") || sources.size() > 1) {
             type = resolver.getType(source);
         }
-        String name = displayName(resolver);
+        return type == null || type.contains("*") ? null : type;
+    }
+
+    /** Copies the source into Downloads and returns the file name it was saved under. */
+    private String copy(ContentResolver resolver, Uri source) throws IOException {
+        String type = typeOf(resolver, source);
+        String name = displayName(resolver, source, type);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ContentValues values = new ContentValues();
@@ -140,7 +180,7 @@ public class SaveActivity extends Activity {
         return file.getName();
     }
 
-    private String displayName(ContentResolver resolver) {
+    private static String displayName(ContentResolver resolver, Uri source, String type) {
         String name = queryName(resolver, source);
         if (name == null) {
             name = source.getLastPathSegment();
@@ -196,7 +236,11 @@ public class SaveActivity extends Activity {
     }
 
     private void fail() {
-        Toast.makeText(this, R.string.save_failed, Toast.LENGTH_LONG).show();
+        finishWith(getString(R.string.save_failed));
+    }
+
+    private void finishWith(String message) {
+        Toast.makeText(getApplicationContext(), message, Toast.LENGTH_LONG).show();
         finish();
     }
 }
